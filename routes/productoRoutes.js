@@ -1,10 +1,11 @@
 const express = require('express');
 const router = express.Router();
-const {getProductoBySku,crearProducto,actualizarProducto} = require('../controllers/productoController');
-const {verificarToken} = require('../middlewares/authMiddleware');
+const {listarProductos,getProductoBySku,crearProducto,actualizarProducto} = require('../controllers/productoController');
+const {verificarToken, soloAdmin} = require('../middlewares/authMiddleware');
+const {validar, validarCrearProducto, validarActualizarProducto} = require('../middlewares/validaciones');
 
+router.get('/',verificarToken,listarProductos);
 router.get('/:sku',verificarToken,getProductoBySku);
-router.post('/',verificarToken,crearProducto);
-router.put('/:sku',verificarToken,actualizarProducto);
-//router.delete('/:sku',verificarToken,eliminarProducto);
+router.post('/',verificarToken,soloAdmin,validar(validarCrearProducto),crearProducto);
+router.put('/:sku',verificarToken,soloAdmin,validar(validarActualizarProducto),actualizarProducto);
 module.exports = router;
