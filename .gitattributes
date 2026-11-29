@@ -1,0 +1,4 @@
+# Keep LF everywhere: these files run on Linux (EC2 user-data, shell, Node)
+* text=auto eol=lf
+*.png binary
+*.jpg binary
