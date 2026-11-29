@@ -1,0 +1,5 @@
+# Copy to terraform.tfvars for local runs (gitignored). In CI these come from GitHub repository variables.
+environment       = "staging"
+ssh_public_key    = "" # e.g. contents of ~/.ssh/api_key.pub; empty = no key pair, use SSM Session Manager
+ssh_allowed_cidrs = [] # e.g. ["203.0.113.7/32"]; empty = port 22 closed
+safelist_ips      = [] # e.g. ["203.0.113.7/32"]; IPs that skip the WAF rules
