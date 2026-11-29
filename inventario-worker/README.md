@@ -1,5 +1,7 @@
 # inventario-worker
 
+> Part of the **[inventario_cache_aws](../README.md)** monorepo, together with [`inventario-api/`](../inventario-api) and [`infra-aws/`](../infra-aws). This folder was imported with its full history from the old `inventario_worker_sqs_aws` repository.
+
 The background half of the inventory system. **[inventario-api](../inventario-api)** accepts write requests and puts them on an Amazon SQS queue. This worker long-polls that queue, applies each write to the PostgreSQL **primary** (with full transactions for stock movements), and deletes the matching Redis cache key so the API never serves a stale product.
 
 | Project | Role | Talks to |
@@ -148,10 +150,11 @@ The API caches `GET /api/productos/:sku` in Redis under `producto:<sku>` for 1 h
 
 ### Deployment and scaling
 
-Defined in `infra-aws/compute_ASG.tf`:
+Defined in `infra-aws/compute_ASG.tf`. The full guide is in [`../infra-aws/README.md`](../infra-aws/README.md).
 
-- **Launch template `worker_template`**: its user-data script installs Node 20 and PM2, clones `inventario_worker_sqs_aws`, runs `npm install`, reads the DB password from **SSM Parameter Store** (`/inventario/api/db_password`), writes `.env` (DB, Redis, SQS), and starts `pm2 start index.js --name worker-inventario`.
-- **ASG `worker-asg`**: 1–5 instances. It isn't attached to the load balancer; nothing outside calls the worker.
+- **Golden AMI** ([`infra-aws/packer/app.pkr.hcl`](../infra-aws/packer/app.pkr.hcl)): the same AMI as the API. It already contains `/home/ubuntu/inventario-worker`, with dependencies installed by `npm ci --omit=dev`, plus Node 24, PM2 and the AWS CLI. Nothing is downloaded at boot.
+- **Launch template `worker_template`**: the user-data only reads the DB password from **SSM Parameter Store** (`/inventario/api/db_password`), writes `.env` (DB, Redis, SQS; mode 600), and starts `pm2 start index.js --name worker-inventario`. It also registers PM2 with systemd, so the worker comes back after a reboot.
+- **ASG `worker-asg`**: 1–5 instances. It isn't attached to the load balancer; nothing outside calls the worker. Each deploy builds a new AMI, and an **instance refresh** replaces the workers one by one, starting the new instance before stopping the old. When an old worker stops, PM2 sends `SIGINT`, and the worker finishes its current batch before exiting. PM2 is started with `--kill-timeout 30000` so it waits up to 30 s instead of its default 1.6 s.
 - **Scaling**: the CloudWatch alarm `cola-sqs-saturada` adds one worker when there are more than 100 visible messages (1 min). The alarm `cola-sqs-vacia` removes one when there are fewer than 5 for 2 minutes. Both have a 120 s cooldown.
 - **IAM**: the instance profile has SQS and SSM read access.
 
@@ -161,7 +164,7 @@ Defined in `infra-aws/compute_ASG.tf`:
 
 | Layer | Technology |
 |---|---|
-| Runtime | Node.js 18+ (20 on EC2), CommonJS |
+| Runtime | Node.js 24 LTS (local, CI and AMI; 18+ works), CommonJS |
 | Queue | Amazon SQS via `@aws-sdk/client-sqs` v3 (long polling, redrive to DLQ) |
 | Database | PostgreSQL 15 on RDS via `pg` (`Pool`, transactions, `FOR UPDATE`) |
 | Cache | Redis 7 on ElastiCache via `redis` v5 (invalidation only) |
@@ -175,7 +178,7 @@ Defined in `infra-aws/compute_ASG.tf`:
 ## Prerequisites
 
 - **Node.js** 18 or later, and npm
-- **PostgreSQL** with the `inventario_api` schema. Locally, use the root `docker-compose.yml` and `backup.sql`.
+- **PostgreSQL** with the `inventario_api` schema. Locally, the root `docker-compose.yml` loads [`db/schema.sql`](../db/schema.sql) automatically.
 - **An SQS queue** and AWS credentials that can receive and delete messages on it. The API must send to the **same** queue.
 - *(Optional)* **Redis**, the same instance the API uses, for cache invalidation
 
@@ -183,13 +186,13 @@ Defined in `infra-aws/compute_ASG.tf`:
 
 ## Getting started
 
-**1. Start Postgres and Redis, and load the schema.** You can skip this if you already did it for the API.
+**1. Start Postgres and Redis** (from the monorepo root). You can skip this if you already did it for the API. On the first start, the schema in `db/schema.sql` is applied automatically.
 
 ```bash
-cd ..                      # repo root
 docker-compose up -d
-docker exec -i backend_postgres psql -U dev_admin -d inventario_api < backup.sql
 ```
+
+To test stock movements you need a user id for `usuario_id`. Create the admin with the API's `npm run crear-admin`, as shown in the [API README](../inventario-api/README.md#getting-started).
 
 **2. Configure**
 
@@ -317,6 +320,6 @@ inventario-worker/
 - [ ] Process the messages in a batch in parallel, keeping the order per SKU, for example with an SQS FIFO queue using the SKU as `MessageGroupId`.
 - [ ] Add a CloudWatch alarm and a replay script for the DLQ.
 - [ ] Add a health or heartbeat signal so the ASG can replace a worker that is stuck.
-- [ ] Bake the worker into its own AMI instead of running `git clone` and `npm install` at boot, and pin the Node version to the API's.
-- [ ] Share the message contract and validation with the API as a package.
+- [ ] Share the message contract and validation with the API as a shared module in the monorepo.
+- [ ] Give the worker its own, smaller instance type or AMI if its resource profile drifts from the API's. Today they share one AMI for simplicity.
 - [ ] Add integration tests against real Postgres and LocalStack SQS, and switch to structured JSON logs.
