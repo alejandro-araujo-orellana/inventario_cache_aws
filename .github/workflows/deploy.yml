@@ -1,0 +1,71 @@
+name: Deploy
+
+# main → tests → golden AMI (API + worker) → terraform apply.
+# The new AMI changes both launch templates, and each ASG's instance_refresh rolls its instances onto it.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'inventario-api/**'
+      - 'inventario-worker/**'
+      - 'infra-aws/**'
+      - 'db/**'
+      - '.github/workflows/**'
+      - '!**/*.md' # documentation-only changes don't deploy
+  workflow_dispatch:
+
+# never run two deploys at once (they would fight over the state lock and the ASGs)
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+      id-token: write
+
+  deploy:
+    name: Build AMI and apply
+    needs: checks
+    runs-on: ubuntu-latest
+    # protected environment: add required reviewers in Settings → Environments so every deploy needs approval.
+    # The AWS deploy role trusts only jobs running in this environment.
+    environment: production
+    env:
+      TF_VAR_environment: ${{ vars.ENVIRONMENT || 'staging' }}
+      TF_VAR_ssh_public_key: ${{ vars.SSH_PUBLIC_KEY }}
+      TF_VAR_ssh_allowed_cidrs: ${{ vars.SSH_ALLOWED_CIDRS || '[]' }}
+      TF_VAR_safelist_ips: ${{ vars.WAF_SAFELIST_IPS || '[]' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: us-east-1
+
+      - name: Package the apps (git-tracked files only)
+        run: git archive --format=tar.gz -o infra-aws/packer/app.tar.gz HEAD inventario-api inventario-worker db
+
+      - uses: hashicorp/setup-packer@v3
+      - name: Build the golden AMI
+        working-directory: infra-aws/packer
+        run: |
+          packer init .
+          packer build -color=false -var "git_commit=${GITHUB_SHA::7}" .
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.14.8
+      - name: Terraform init
+        working-directory: infra-aws
+        run: terraform init -input=false -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}"
+      - name: Terraform apply
+        working-directory: infra-aws
+        run: terraform apply -input=false -auto-approve
