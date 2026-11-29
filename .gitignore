@@ -1,0 +1,41 @@
+# --- Node ---
+node_modules/
+npm-debug.log*
+
+# --- Secrets / local config ---
+.env
+.env.*
+!.env.example
+
+# --- Terraform ---
+# state holds secrets in plaintext (DB password, etc.): it lives in the S3 backend, never in git
+.terraform/
+*.tfstate
+*.tfstate.*
+crash.log
+crash.*.log
+# variable files usually hold secrets or personal values (IPs, keys); see infra-aws/terraform.tfvars.example
+*.tfvars
+*.tfvars.json
+!*.tfvars.example
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+tfplan
+*.tfplan
+
+# --- Packer ---
+packer_cache/
+infra-aws/packer/*.tar.gz
+
+# --- Database dumps (real data and password hashes) ---
+# the versioned schema is db/schema.sql
+backup*.sql
+*.dump
+
+# --- Stray files ---
+# accidental scp copies of dumps
+ubuntu@*
+# deprecated single-instance setup, superseded by infra-aws/compute_ASG.tf
+compute_staticEC2.tf
