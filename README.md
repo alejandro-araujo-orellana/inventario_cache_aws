@@ -35,7 +35,10 @@ The three parts change together:
 
 With one repo, a change to any of them is a single commit and a single pull request, and CI tests it as one unit.
 
-The API's and the worker's histories were both preserved. The API's history continues in place, and the worker was merged in with `git subtree`. Run `git log -- inventario-worker` to see it.
+The API's and the worker's histories were both preserved:
+
+- **API:** its history continues in place. `git log --follow -- inventario-api/<file>` follows each file across the move into `inventario-api/`.
+- **Worker:** it was merged in with `git subtree`. Its original commits are the second parent of the import merge, so `git log 524929d^2` lists them. In those commits the files are still at the root paths, so `git log -- inventario-worker` only shows the commits made after the import.
 
 ## Quick start (local)
 
