@@ -1,0 +1,31 @@
+version: '3.8'
+
+services:
+  # Simulando AWS RDS (PostgreSQL)
+  # contrasenia solo para desarrollo local; la de RDS la genera Terraform (infra-aws/database.tf)
+  postgres_db:
+    image: postgres:15-alpine
+    container_name: backend_postgres
+    environment:
+      POSTGRES_USER: dev_admin
+      POSTGRES_PASSWORD: dev_password_seguro
+      POSTGRES_DB: inventario_api
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      # se ejecuta solo cuando el volumen esta vacio (primer arranque)
+      - ./db/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+    restart: unless-stopped
+
+  # Simulando AWS ElastiCache (Redis)
+  redis_cache:
+    image: redis:7-alpine
+    container_name: backend_redis
+    ports:
+      - "6379:6379"
+    restart: unless-stopped
+
+volumes:
+  # Volumen persistente para que no perder datos si se apaga el contenedor
+  postgres_data:

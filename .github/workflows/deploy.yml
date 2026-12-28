@@ -1,42 +1,71 @@
-name: Build AMI and Deploy Infrastructure
+name: Deploy
+
+# main → tests → golden AMI (API + worker) → terraform apply.
+# The new AMI changes both launch templates, and each ASG's instance_refresh rolls its instances onto it.
 on:
   push:
-    branches:
-      - main
+    branches: [main]
+    paths:
+      - 'inventario-api/**'
+      - 'inventario-worker/**'
+      - 'infra-aws/**'
+      - 'db/**'
+      - '.github/workflows/**'
+      - '!**/*.md' # documentation-only changes don't deploy
+  workflow_dispatch:
+
+# never run two deploys at once (they would fight over the state lock and the ASGs)
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write
 
 jobs:
-  bake-ami-and-deploy:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout del codigo
-        uses: actions/checkout@v3
+  checks:
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+      id-token: write
 
-      # 1. Autenticación con AWS (Usando secretos guardados en GitHub)
-      - name: Configurar credenciales de aws
-        uses: aws-actions/configure-aws-credentials@v2
+  deploy:
+    name: Build AMI and apply
+    needs: checks
+    runs-on: ubuntu-latest
+    # protected environment: add required reviewers in Settings → Environments so every deploy needs approval.
+    # The AWS deploy role trusts only jobs running in this environment.
+    environment: production
+    env:
+      TF_VAR_environment: ${{ vars.ENVIRONMENT || 'staging' }}
+      TF_VAR_ssh_public_key: ${{ vars.SSH_PUBLIC_KEY }}
+      TF_VAR_ssh_allowed_cidrs: ${{ vars.SSH_ALLOWED_CIDRS || '[]' }}
+      TF_VAR_safelist_ips: ${{ vars.WAF_SAFELIST_IPS || '[]' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: aws-actions/configure-aws-credentials@v4
         with:
-          aws-access-key-id: ${{secrets.AWS_ACCESS_KEY_ID}}
-          aws-secret-access-key: ${{secrets.AWS_SECRET_ACCESS_KEY}}
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
           aws-region: us-east-1
 
-      # 2. Instalar Packer y construir la AMI
-      - name: Setup Packer
-        uses: hashicorp/setup-packer@main
+      - name: Package the apps (git-tracked files only)
+        run: git archive --format=tar.gz -o infra-aws/packer/app.tar.gz HEAD inventario-api inventario-worker db
 
-      - name: Packer Init
-        run: packer init api.pkr.hcl
+      - uses: hashicorp/setup-packer@v3
+      - name: Build the golden AMI
+        working-directory: infra-aws/packer
+        run: |
+          packer init .
+          packer build -color=false -var "git_commit=${GITHUB_SHA::7}" .
 
-      - name: Construir la Golden AMI
-        run: packer build api.pkr.hcl
-
-      # 3. Instalar Terraform y aplicar los cambios (Actualizar el Auto Scaling Group)
-      - name: Setup Terraform
-        uses: hashicorp/setup-terraform@v2
-
-      - name: Terraform Init
-        working-directory: ./infra-aws
-        run: terraform init
-
-      - name: Terraform Apply
-        working-directory: ./infra-aws
-        run: terraform apply -auto-approve
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.14.8
+      - name: Terraform init
+        working-directory: infra-aws
+        run: terraform init -input=false -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}"
+      - name: Terraform apply
+        working-directory: infra-aws
+        run: terraform apply -input=false -auto-approve

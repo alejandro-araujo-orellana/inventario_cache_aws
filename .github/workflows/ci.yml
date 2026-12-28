@@ -1,0 +1,96 @@
+name: CI
+
+# Checks for every pull request. deploy.yml also calls this workflow, so nothing deploys unless these pass.
+on:
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  test-api:
+    name: API tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: inventario-api
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: inventario-api/package-lock.json
+      - run: npm ci
+      - run: npm test
+
+  test-worker:
+    name: Worker tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: inventario-worker
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: inventario-worker/package-lock.json
+      - run: npm ci
+      - run: npm test
+
+  infra-validate:
+    name: Terraform & Packer validate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.14.8
+      - name: terraform fmt
+        run: terraform fmt -check -recursive infra-aws
+      - name: validate main config
+        working-directory: infra-aws
+        run: terraform init -backend=false -input=false && terraform validate
+      - name: validate bootstrap config
+        working-directory: infra-aws/bootstrap
+        run: terraform init -backend=false -input=false && terraform validate
+      - uses: hashicorp/setup-packer@v3
+      - name: packer validate
+        working-directory: infra-aws/packer
+        run: |
+          packer init .
+          touch app.tar.gz   # placeholder for the archive the deploy job builds
+          packer validate .
+
+  terraform-plan:
+    name: Terraform plan
+    # only on pull requests, and only once the bootstrap roles exist (see infra-aws/README.md)
+    if: github.event_name == 'pull_request' && vars.AWS_PLAN_ROLE_ARN != ''
+    needs: infra-validate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # GitHub OIDC → AWS, no stored access keys
+    env:
+      TF_VAR_environment: ${{ vars.ENVIRONMENT || 'staging' }}
+      TF_VAR_ssh_public_key: ${{ vars.SSH_PUBLIC_KEY }}
+      TF_VAR_ssh_allowed_cidrs: ${{ vars.SSH_ALLOWED_CIDRS || '[]' }}
+      TF_VAR_safelist_ips: ${{ vars.WAF_SAFELIST_IPS || '[]' }}
+    defaults:
+      run:
+        working-directory: infra-aws
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_PLAN_ROLE_ARN }}
+          aws-region: us-east-1
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.14.8
+      - run: terraform init -input=false -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}"
+      # -lock=false: a read-only plan must never block a real deploy
+      - run: terraform plan -input=false -lock=false
